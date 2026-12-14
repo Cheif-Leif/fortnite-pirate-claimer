@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.4.2 — Vault prices for owned bundles
+
+**The bug:** bundles added with **Not in Vault** after you'd already claimed them by hand showed **0 V-Bucks**. Fortnite prices a *dynamic* bundle by the items you don't own yet. Once you own it, the shop reports `basePrice: 0`, and that's the value the Vault copied.
+
+### Fixes
+
+- **Edit any price.** Click the **Saved … VB** tag on a Vault card to change the value. Items with no known price now show **Price unknown · set** instead of "0 VB", and a hand-set price is marked with ✎. The filter menu has a new **Price unknown** option.
+- **Prices are remembered.** Every time the shop is read, the extension keeps the highest price each item has ever shown (`ptPriceSeen`). A bundle you claim by hand later is priced at what it cost before you owned it. Not in Vault uses this too, and shows **? VB** when no price is known.
+- **More price fields are checked.** When `basePrice` is 0, the extension tries `regularPrice`, `originalPrice` and similar fields, then the sum of the bundle's item prices. Comma strings like `"1,500"` are parsed. *Unverified:* it isn't confirmed yet whether Epic's data includes these fields. Use `ptFindOffer()` (below) to check.
+- **Missing details are filled in.** Entries that show an offer ID instead of a name (from before v2.3's jam track fix), have no image, or have a generic "Cosmetic" type get their name, album art and type from the latest shop read. A price you set by hand is never overwritten.
+- **Readable type labels:** *MainItemType* shows as *Item*, *VehicleAndBonus* as *Vehicle + Bonus*, *backbling* as *Back Bling*, and so on.
+
+### New console helper
+
+`ptFindOffer('Bundle Name')` (run in DevTools on the fortnite.com shop tab) returns the raw shop data for that offer as JSON text. Use it to see which price fields Epic actually sends.
+
 ## v2.4.1 — Faster claiming, tuned from a full 168-item run
 
 A complete run's request log (269 requests, 23 minutes) showed where the time went:

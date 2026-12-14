@@ -62,7 +62,7 @@
   window.ptExportLog = () => {
     const payload = {
       exportedAt: new Date().toISOString(),
-      version: '2.4.1',
+      version: '2.4.2',
       page: location.pathname,
       concurrency: root.dataset.ptConcurrency,
       dryRun: root.dataset.ptDryRun,
@@ -305,12 +305,58 @@
     const merged = new Map();
     for (const o of capturedOffers.values()) merged.set(o.offerId, o);
     for (const o of collectOffers(data)) merged.set(o.offerId, o);
-    publishSnapshot([...merged.values()]);
+    lastRawOffers = [...merged.values()];
+    publishSnapshot(lastRawOffers);
     return {
       loggedIn: data.isLoggedIn !== false,
       offers: [...merged.values()]
     };
   }
+
+  // A dynamic bundle you already own (fully or partly) can report basePrice 0,
+  // so fall back to other price fields, then to the sum of its items' prices.
+  const PRICE_KEYS = ['regularPrice', 'originalPrice', 'strikeoutPrice', 'fullPrice', 'listPrice',
+    'undiscountedPrice', 'preDiscountPrice', 'bundleRegularPrice', 'totalPrice'];
+  const priceNum = (v) => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v.replace(/[^\d.]/g, '')) : NaN;
+    return Number.isFinite(n) ? n : 0;
+  };
+  function listPrice(o, depth = 0) {
+    if (!o || typeof o !== 'object' || depth > 3) return 0;
+    const base = priceNum(o.pricing?.basePrice);
+    if (base > 0) return base;
+    let best = 0;
+    for (const src of [o.pricing || {}, o]) {
+      for (const k of PRICE_KEYS) best = Math.max(best, priceNum(src[k]));
+    }
+    if (best > 0) return best;
+    const fin = priceNum(o.pricing?.finalPrice);
+    if (fin > 0) return fin;
+    for (const key of ['items', 'bundleItems', 'containedItems', 'grants']) {
+      if (Array.isArray(o[key])) {
+        const sum = o[key].reduce((acc, c) => acc + listPrice(c, depth + 1), 0);
+        if (sum > 0) return sum;
+      }
+    }
+    return 0;
+  }
+
+  // Console helper for diagnosing prices: ptFindOffer('Bundle Name') returns the raw
+  // shop data for matching offers (from the last shop read) as JSON text.
+  let lastRawOffers = [];
+  window.ptFindOffer = (text) => {
+    const q = String(text || '').toLowerCase();
+    const hits = lastRawOffers.filter((o) => String(o.title || '').toLowerCase().includes(q));
+    if (hits.length !== 1) return hits.length ? hits.map((h) => h.title) : 'No match. Open the shop page first.';
+    const seen = new WeakSet();
+    return JSON.stringify(hits[0], (k, v) => {
+      if (v && typeof v === 'object') {
+        if (seen.has(v)) return '[repeat]';
+        seen.add(v);
+      }
+      return v;
+    }, 1);
+  };
 
   // Hands the Vault page a list of every V-Bucks item currently in the shop
   // (via bridge.js -> chrome.storage.local 'ptShopSnapshot').
@@ -323,7 +369,7 @@
           title: o.title || o.offerId,
           type: o.offerMainType || o.assetType || 'Cosmetic',
           isBundle: isBundle(o),
-          basePrice: Number(o.pricing?.basePrice) || 0,
+          basePrice: listPrice(o),
           finalPrice: Number(o.pricing?.finalPrice) || 0,
           owned: isOwned(o),
           image: getThumb(o)
@@ -373,7 +419,7 @@
           type: offer.offerMainType || offer.assetType || 'Cosmetic',
           isBundle: isBundle(offer),
           viaBundle,
-          basePrice: offer.pricing?.basePrice || 0,
+          basePrice: listPrice(offer),
           image: getThumb(offer),
           claimedAt: new Date().toISOString(),
           source

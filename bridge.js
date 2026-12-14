@@ -53,7 +53,16 @@
   document.addEventListener('pt:snapshot', (ev) => {
     try {
       const snap = JSON.parse(ev.detail);
-      if (snap && Array.isArray(snap.offers)) chrome.storage.local.set({ ptShopSnapshot: snap });
+      if (!snap || !Array.isArray(snap.offers)) return;
+      // Prices drop to 0 once you own a dynamic bundle, so keep the highest
+      // price each offer has ever shown (lets the Vault price manual entries).
+      chrome.storage.local.get('ptPriceSeen').then(({ ptPriceSeen = {} }) => {
+        for (const o of snap.offers) {
+          const p = Number(o.basePrice) || 0;
+          if (p > (ptPriceSeen[o.offerId] || 0)) ptPriceSeen[o.offerId] = p;
+        }
+        chrome.storage.local.set({ ptShopSnapshot: snap, ptPriceSeen });
+      }).catch(() => chrome.storage.local.set({ ptShopSnapshot: snap }));
     } catch {
       // Ignore malformed snapshots
     }

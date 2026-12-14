@@ -432,3 +432,21 @@
     grid-column: 3;
   }
 }
+
+/* ===== v2.4.2: editable prices ===== */
+.tag--warn {
+  background: var(--paper-raised);
+  color: var(--ink);
+  border-style: dashed;
+}
+
+button.tag {
+  font-family: var(--font);
+  line-height: inherit;
+  cursor: pointer;
+}
+
+button.tag:hover {
+  outline: var(--border-w) solid var(--sky);
+  outline-offset: 1px;
+}

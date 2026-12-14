@@ -1,5 +1,6 @@
 const HISTORY_KEY = 'ptHistory';
 const SNAPSHOT_KEY = 'ptShopSnapshot';
+const SEEN_KEY = 'ptPriceSeen'; // highest price each offer has ever shown in the shop
 const SHOP_URL = 'https://www.fortnite.com/item-shop';
 
 const $ = (id) => document.getElementById(id);
@@ -41,6 +42,7 @@ const undoBtn = $('undoBtn');
 
 let allItems = [];
 let snapshot = null; // { at, offers: [...] } from the last shop read
+let priceSeen = {}; // offerId -> highest V-Bucks price seen
 const selected = new Set(); // offerIds picked in the "Not in Vault" panel
 let undoState = null; // { restore: [...items], removeIds: [...ids], timer }
 
@@ -77,12 +79,23 @@ function timeAgo(iso) {
 }
 
 // Epic's internal type names -> readable labels
-const TYPE_LABEL = { sparks_song: 'Jam Track', dynamicbundle: 'Bundle' };
+const TYPE_LABEL = {
+  sparks_song: 'Jam Track',
+  dynamicbundle: 'Bundle',
+  mainitemtype: 'Item',
+  mainitemtypeandbonus: 'Item + Bonus',
+  vehicleandbonus: 'Vehicle + Bonus',
+  outfitpack: 'Outfit Pack',
+  backbling: 'Back Bling'
+};
 function prettyType(t) {
   const key = String(t || '').toLowerCase();
   if (TYPE_LABEL[key]) return TYPE_LABEL[key];
   return String(t || 'Item').replace(/_/g, ' ');
 }
+
+const knownPrice = (o) => Math.max(Number(o?.basePrice) || 0, Number(priceSeen[o?.offerId]) || 0);
+const priceUnknown = (it) => !it.viaBundle && !(Number(it.basePrice) > 0);
 
 const vb = (n) => `${(Number(n) || 0).toLocaleString('en-US')} VB`;
 
@@ -113,6 +126,7 @@ function getFilteredItems() {
     if (filter === 'single' && it.isBundle) return false;
     if (filter === 'via-bundle' && !it.viaBundle) return false;
     if (filter.startsWith('src-') && src !== filter.slice(4)) return false;
+    if (filter === 'price-unknown' && !priceUnknown(it)) return false;
     if (q) {
       const hay = `${it.title} ${it.type}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -154,8 +168,8 @@ function renderGrid() {
     const savedTag = it.viaBundle
       ? `<span class="tag">In bundle</span>`
       : it.basePrice > 0
-        ? `<span class="tag tag--lime">Saved ${esc(it.basePrice)} VB</span>`
-        : `<span class="tag tag--lime">0 VB</span>`;
+        ? `<button type="button" class="tag tag--lime price-edit" title="Click to change the V-Bucks value">Saved ${esc(it.basePrice)} VB${it.priceEdited ? ' ✎' : ''}</button>`
+        : `<button type="button" class="tag tag--warn price-edit" title="Epic didn't report a price. Click to enter it">Price unknown · set</button>`;
 
     const originTag = it.viaBundle
       ? `<span class="tag tag--sky">Via Bundle</span>`
@@ -180,6 +194,7 @@ function renderGrid() {
       </div>
     `;
     card.querySelector('.item-card__remove').addEventListener('click', () => removeItems([it.offerId]));
+    card.querySelector('.price-edit')?.addEventListener('click', () => editPrice(it));
     frag.appendChild(card);
   }
 
@@ -246,11 +261,72 @@ async function readHistory() {
 }
 
 async function loadHistory() {
-  const data = await chrome.storage.local.get([HISTORY_KEY, SNAPSHOT_KEY]);
+  const data = await chrome.storage.local.get([HISTORY_KEY, SNAPSHOT_KEY, SEEN_KEY]);
   allItems = Array.isArray(data[HISTORY_KEY]) ? data[HISTORY_KEY] : [];
   snapshot = data[SNAPSHOT_KEY] || null;
+  priceSeen = data[SEEN_KEY] || {};
   updateKpis(allItems);
   renderGrid();
+  repairFromShop();
+}
+
+// ===== Price editing =====
+async function editPrice(it) {
+  const current = Number(it.basePrice) || '';
+  const input = prompt(`V-Bucks value for "${it.title}"\n(what it would have cost; leave blank to cancel)`, String(current));
+  if (input === null || input.trim() === '') return;
+  const value = Math.round(Number(input.replace(/[^\d.]/g, '')));
+  if (!Number.isFinite(value) || value < 0) return alert('Enter a number of V-Bucks, like 1500.');
+  const history = await readHistory();
+  const entry = history.find((h) => h.offerId === it.offerId);
+  if (!entry) return;
+  entry.basePrice = value;
+  entry.priceEdited = true;
+  await chrome.storage.local.set({ [HISTORY_KEY]: history });
+}
+
+// ===== Fill in missing details from shop data =====
+// Older entries can have an ID instead of a name, no image, a generic type, or
+// a 0 price (owned dynamic bundles). Patch those from the latest shop read and
+// the remembered prices. Never touches a price you set by hand.
+let repairing = false;
+async function repairFromShop() {
+  if (repairing) return;
+  repairing = true;
+  try {
+    const byId = new Map((snapshot?.offers || []).map((o) => [o.offerId, o]));
+    const history = await readHistory();
+    let changed = 0;
+    for (const it of history) {
+      const o = byId.get(it.offerId);
+      let touched = false;
+      if (o) {
+        if ((!it.title || it.title === it.offerId) && o.title && o.title !== o.offerId) {
+          it.title = o.title;
+          touched = true;
+        }
+        if (!it.image && o.image) {
+          it.image = o.image;
+          touched = true;
+        }
+        if ((!it.type || it.type === 'Cosmetic') && o.type && o.type !== 'Cosmetic') {
+          it.type = o.type;
+          touched = true;
+        }
+      }
+      if (priceUnknown(it) && !it.priceEdited) {
+        const p = knownPrice(o || { offerId: it.offerId });
+        if (p > 0) {
+          it.basePrice = p;
+          touched = true;
+        }
+      }
+      if (touched) changed++;
+    }
+    if (changed) await chrome.storage.local.set({ [HISTORY_KEY]: history });
+  } finally {
+    repairing = false;
+  }
 }
 
 // ===== Remove + undo =====
@@ -308,7 +384,7 @@ function missingOffers() {
 function updateAddButton() {
   const byId = new Map((snapshot?.offers || []).map((o) => [o.offerId, o]));
   let total = 0;
-  for (const id of selected) total += Number(byId.get(id)?.basePrice) || 0;
+  for (const id of selected) total += knownPrice(byId.get(id));
   addSelectedBtn.disabled = selected.size === 0;
   addSelectedBtn.textContent = selected.size
     ? `Add ${selected.size} to Vault (${vb(total)})`
@@ -360,9 +436,10 @@ function renderMissing() {
         <div class="missing-row__meta">
           <span class="tag ${o.isBundle ? 'tag--sky' : ''}">${o.isBundle ? 'Bundle' : esc(prettyType(o.type))}</span>
           ${o.owned ? '<span class="tag tag--gold">Owned</span>' : '<span class="tag">Not owned</span>'}
+          ${knownPrice(o) ? '' : '<span class="tag tag--warn">Price unknown</span>'}
         </div>
       </div>
-      <span class="missing-row__price">${vb(o.basePrice)}</span>
+      <span class="missing-row__price">${knownPrice(o) ? vb(knownPrice(o)) : '? VB'}</span>
     `;
     const box = li.querySelector('input');
     const toggle = (on) => {
@@ -433,7 +510,7 @@ addSelectedBtn.addEventListener('click', async () => {
       type: o.type || 'Item',
       isBundle: Boolean(o.isBundle),
       viaBundle: false,
-      basePrice: Number(o.basePrice) || 0,
+      basePrice: knownPrice(o),
       image: o.image || '',
       claimedAt,
       source: 'manual'
@@ -485,6 +562,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
     renderGrid();
   }
   if (changes[SNAPSHOT_KEY]) snapshot = changes[SNAPSHOT_KEY].newValue || null;
+  if (changes[SEEN_KEY]) priceSeen = changes[SEEN_KEY].newValue || {};
+  if (changes[SNAPSHOT_KEY] || changes[SEEN_KEY]) repairFromShop();
   if ((changes[HISTORY_KEY] || changes[SNAPSHOT_KEY]) && !missingOverlay.hidden) renderMissing();
 });
 
@@ -536,7 +615,8 @@ importFileInput.addEventListener('change', async (ev) => {
         basePrice: Number(item.basePrice) || 0,
         image: typeof item.image === 'string' ? item.image : '',
         claimedAt: item.claimedAt || new Date().toISOString(),
-        source: ['claimed', 'manual', 'sync'].includes(item.source) ? item.source : 'claimed'
+        source: ['claimed', 'manual', 'sync'].includes(item.source) ? item.source : 'claimed',
+        ...(item.priceEdited ? { priceEdited: true } : {})
       });
       added++;
     }
