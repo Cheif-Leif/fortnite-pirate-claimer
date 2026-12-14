@@ -61,7 +61,7 @@
   window.ptExportLog = () => {
     const payload = {
       exportedAt: new Date().toISOString(),
-      version: '2.3.0',
+      version: '2.4.0',
       page: location.pathname,
       concurrency: root.dataset.ptConcurrency,
       dryRun: root.dataset.ptDryRun,
@@ -237,6 +237,8 @@
             ...o,
             title: artist && name && !name.includes(artist) ? `${name} - ${artist}` : name || o.offerId,
             ownershipStatus: o.ownershipStatus ?? parent.ownershipStatus,
+            offerMainType: o.offerMainType ?? parent.offerMainType,
+            assetType: o.assetType ?? parent.assetType ?? 'sparks_song',
             image: o.image ?? parent.media?.albumArtUrl
           };
         }
@@ -302,10 +304,35 @@
     const merged = new Map();
     for (const o of capturedOffers.values()) merged.set(o.offerId, o);
     for (const o of collectOffers(data)) merged.set(o.offerId, o);
+    publishSnapshot([...merged.values()]);
     return {
       loggedIn: data.isLoggedIn !== false,
       offers: [...merged.values()]
     };
+  }
+
+  // Hands the Vault page a list of every V-Bucks item currently in the shop
+  // (via bridge.js -> chrome.storage.local 'ptShopSnapshot').
+  function publishSnapshot(offers) {
+    try {
+      const list = offers
+        .filter((o) => o.pricing?.currencyType === 'MtxCurrency')
+        .map((o) => ({
+          offerId: o.offerId,
+          title: o.title || o.offerId,
+          type: o.offerMainType || o.assetType || 'Cosmetic',
+          isBundle: isBundle(o),
+          basePrice: Number(o.pricing?.basePrice) || 0,
+          finalPrice: Number(o.pricing?.finalPrice) || 0,
+          owned: isOwned(o),
+          image: getThumb(o)
+        }));
+      document.dispatchEvent(
+        new CustomEvent('pt:snapshot', { detail: JSON.stringify({ at: new Date().toISOString(), offers: list }) })
+      );
+    } catch {
+      // Snapshot is a convenience; never break a run over it
+    }
   }
 
   async function getCsrf() {
@@ -331,10 +358,12 @@
   const isOwned = (o) => o.ownershipStatus === 'owned';
   const getThumb = (o) => {
     const im = Array.isArray(o.image) ? o.image[0] : o.image;
+    if (typeof im === 'string') return im;
     return im?.sm || im?.md || im?.xs || '';
   };
 
-  function recordClaimedOffer(offer, viaBundle = false) {
+  // source: 'claimed' (this tool claimed it) or 'sync' (Sync Owned)
+  function recordClaimedOffer(offer, viaBundle = false, source = 'claimed') {
     document.dispatchEvent(
       new CustomEvent('pt:recorded', {
         detail: {
@@ -345,7 +374,8 @@
           viaBundle,
           basePrice: offer.pricing?.basePrice || 0,
           image: getThumb(offer),
-          claimedAt: new Date().toISOString()
+          claimedAt: new Date().toISOString(),
+          source
         }
       })
     );
@@ -629,7 +659,7 @@
         (o) => isOwned(o) && o.pricing?.currencyType === 'MtxCurrency'
       );
       for (const item of ownedItems) {
-        recordClaimedOffer(item, false);
+        recordClaimedOffer(item, false, 'sync');
       }
       state.statusText = `Synced ${ownedItems.length} owned shop items to Vault.`;
       pushLog(state.statusText, 'ok');

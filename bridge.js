@@ -40,13 +40,24 @@
         viaBundle: Boolean(item.viaBundle),
         basePrice: Number(item.basePrice) || 0,
         image: item.image || '',
-        claimedAt: item.claimedAt || new Date().toISOString()
+        claimedAt: item.claimedAt || new Date().toISOString(),
+        source: item.source || 'claimed'
       });
       await chrome.storage.local.set({ [HISTORY_KEY]: history });
     } catch {
       // Ignore storage write errors
     }
   }
+
+  // Latest shop contents, used by the Vault's "Not in Vault" list
+  document.addEventListener('pt:snapshot', (ev) => {
+    try {
+      const snap = JSON.parse(ev.detail);
+      if (snap && Array.isArray(snap.offers)) chrome.storage.local.set({ ptShopSnapshot: snap });
+    } catch {
+      // Ignore malformed snapshots
+    }
+  });
 
   document.addEventListener('pt:recorded', (ev) => {
     if (ev?.detail) {
