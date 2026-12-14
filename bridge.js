@@ -9,15 +9,15 @@
 
   const syncSettings = async () => {
     try {
-      const { ptDryRun = true, ptConcurrency = 3 } = await chrome.storage.local.get([
+      const { ptDryRun = true, ptConcurrency = 1 } = await chrome.storage.local.get([
         'ptDryRun',
         'ptConcurrency'
       ]);
       root.dataset.ptDryRun = ptDryRun ? '1' : '0';
-      root.dataset.ptConcurrency = String(Math.min(5, Math.max(1, Number(ptConcurrency) || 3)));
+      root.dataset.ptConcurrency = String(Math.min(5, Math.max(1, Number(ptConcurrency) || 1)));
     } catch {
       root.dataset.ptDryRun = '1';
-      root.dataset.ptConcurrency = '3';
+      root.dataset.ptConcurrency = '1';
     }
   };
 
@@ -59,7 +59,7 @@
     if (changes.ptDryRun) root.dataset.ptDryRun = changes.ptDryRun.newValue ? '1' : '0';
     if (changes.ptConcurrency) {
       root.dataset.ptConcurrency = String(
-        Math.min(5, Math.max(1, Number(changes.ptConcurrency.newValue) || 3))
+        Math.min(5, Math.max(1, Number(changes.ptConcurrency.newValue) || 1))
       );
     }
   });

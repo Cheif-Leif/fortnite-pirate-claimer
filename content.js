@@ -8,6 +8,81 @@
   window.__ptClaimerMainLoaded = true;
 
   const nativeFetch = window.fetch.bind(window);
+
+  // ===== Request log + timed fetch =====
+  // Records every request the claimer makes (method, path, status, time, errors)
+  // in localStorage. No cookies, CSRF tokens or response bodies are recorded.
+  const LOG_KEY = 'ptDebugLog';
+  const LOG_MAX = 3000;
+  const PACE_MS = 800; // pause between real claims
+  // Epic answers in <2 s or not at all, so don't wait long for a dropped request.
+  const READ_TIMEOUT_MS = 8000;
+  const CLAIM_TIMEOUT_MS = 8000;
+  const MAX_TRIES = 5;
+  const DROP_RETRY_MS = 1500;
+  let droppedThisRun = 0;
+  let trace = [];
+  try { trace = JSON.parse(localStorage.getItem(LOG_KEY) || '[]'); } catch { trace = []; }
+  let traceFlushQueued = false;
+  function tlog(entry) {
+    trace.push({ t: new Date().toISOString(), ...entry });
+    if (trace.length > LOG_MAX) trace.splice(0, trace.length - LOG_MAX);
+    if (!traceFlushQueued) {
+      traceFlushQueued = true;
+      setTimeout(() => {
+        traceFlushQueued = false;
+        try { localStorage.setItem(LOG_KEY, JSON.stringify(trace)); } catch { /* quota */ }
+      }, 1000);
+    }
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let stopCtl = new AbortController();
+  async function tfetch(url, opts = {}, timeoutMs = 30000, meta = {}) {
+    const t0 = performance.now();
+    const method = opts.method || 'GET';
+    const path = String(url).slice(0, 200);
+    const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), stopCtl.signal]);
+    try {
+      const r = await nativeFetch(url, { ...opts, signal });
+      const body = await r.text();
+      tlog({
+        m: method, path, ...meta, status: r.status, ms: Math.round(performance.now() - t0),
+        bytes: body.length,
+        retryAfter: r.headers.get('retry-after') || undefined,
+        cfRay: r.headers.get('cf-ray') || undefined
+      });
+      return { status: r.status, ok: r.ok, body, retryAfter: r.headers.get('retry-after') };
+    } catch (e) {
+      if (e?.name === 'TimeoutError') droppedThisRun++;
+      tlog({ m: method, path, ...meta, status: 'ERR', ms: Math.round(performance.now() - t0), err: `${e.name}: ${e.message}` });
+      throw e;
+    }
+  }
+  window.ptExportLog = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      version: '2.3.0',
+      page: location.pathname,
+      concurrency: root.dataset.ptConcurrency,
+      dryRun: root.dataset.ptDryRun,
+      entries: trace
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 1)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `pirate-claimer-log-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+  window.ptSkipExpand = (on = true) => {
+    try { localStorage.setItem('ptSkipExpand', on ? '1' : '0'); } catch {}
+    return `View-all expansion ${on ? 'OFF' : 'ON'}`;
+  };
+  const skipExpand = () => { try { return localStorage.getItem('ptSkipExpand') === '1'; } catch { return false; } };
+  window.ptClearLog = () => { trace = []; try { localStorage.removeItem(LOG_KEY); } catch {} };
+  function abortInFlight() { stopCtl.abort(); stopCtl = new AbortController(); }
   const root = document.documentElement;
   const capturedOffers = new Map();
 
@@ -50,6 +125,7 @@
   function pushLog(text, kind = 'info') {
     const time = new Date().toLocaleTimeString('en-US', { hour12: false });
     state.logs.push({ entry: `[${time}] ${text}`, kind });
+    tlog({ ui: text, kind });
     if (state.logs.length > 40) state.logs.shift();
     syncDataset();
     renderHud();
@@ -120,25 +196,57 @@
     return hydrate(0);
   }
 
+  // Reads are safe to repeat: Epic sometimes never answers one, so give up
+  // after 15 s and retry up to 3 times instead of failing the whole run.
   async function getData(url) {
-    const r = await nativeFetch(url, { credentials: 'include' });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return decodeTS(await r.text());
+    let lastErr = null;
+    for (let attempt = 1; attempt <= MAX_TRIES; attempt++) {
+      let r;
+      try {
+        r = await tfetch(url, { credentials: 'include' }, READ_TIMEOUT_MS, attempt > 1 ? { attempt } : {});
+      } catch (e) {
+        if (e?.name === 'AbortError') throw e; // user pressed Stop
+        lastErr = new Error(`Epic didn't answer ${url.split('?')[0]} after ${MAX_TRIES} tries`);
+        pushLog(`Epic dropped ${url.split('?')[0]}, retrying...`, 'warn');
+        await sleep(DROP_RETRY_MS);
+        continue;
+      }
+      if (attempt > 1 && (r.status === 429 || r.status >= 500)) await backoff(attempt, r.retryAfter);
+      if (r.ok) return decodeTS(r.body);
+      lastErr = new Error(`HTTP ${r.status}`);
+      if (!(r.status === 429 || r.status >= 500)) throw lastErr;
+    }
+    throw lastErr;
   }
 
   function collectOffers(rootObj) {
     const offers = new Map();
     const seen = new Set();
 
-    (function walk(o, depth) {
+    (function walk(o, depth, parent) {
       if (!o || depth > 16 || typeof o !== 'object' || seen.has(o)) return;
       seen.add(o);
       if (typeof o.offerId === 'string' && o.pricing) {
-        if (!offers.has(o.offerId)) offers.set(o.offerId, o);
+        let offer = o;
+        // Jam tracks wrap the offer as track.forSale; the name, artist and
+        // ownership live on the parent track object.
+        if (parent && !Array.isArray(parent) && parent.forSale === o) {
+          const name = o.title || parent.title || '';
+          const artist = typeof parent.artist === 'string' ? parent.artist.trim() : '';
+          offer = {
+            ...o,
+            title: artist && name && !name.includes(artist) ? `${name} - ${artist}` : name || o.offerId,
+            ownershipStatus: o.ownershipStatus ?? parent.ownershipStatus,
+            image: o.image ?? parent.media?.albumArtUrl
+          };
+        }
+        // Unreleased "TBD" placeholder tracks can't be claimed (Epic rejects them).
+        if (/\bTBD\b/.test(offer.title || '')) return;
+        if (!offers.has(offer.offerId)) offers.set(offer.offerId, offer);
         return;
       }
-      for (const k of Object.keys(o)) walk(o[k], depth + 1);
-    })(rootObj, 0);
+      for (const k of Object.keys(o)) walk(o[k], depth + 1, o);
+    })(rootObj, 0, null);
 
     return [...offers.values()];
   }
@@ -146,6 +254,7 @@
   const EXPAND_TEXT_RE = /^(ver tudo|view all|see all|show all|ver mais|show more)$/i;
 
   async function expandViewAllSections() {
+    if (skipExpand()) return 0;
     const controls = Array.from(document.querySelectorAll('button, a')).filter((el) => {
       if (el.closest('#pt-nb-hud')) return false;
       const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -153,6 +262,7 @@
     });
 
     if (controls.length === 0) return 0;
+    pushLog(`Expanding ${controls.length} "View all" section(s)...`);
 
     let fetchedCount = 0;
     for (const el of controls) {
@@ -209,6 +319,7 @@
     try {
       const d = await getData('/item-shop/resources/get-profile.data?_routes=routes%2Fitem-shop.resources.get-profile');
       const b = d?.['routes/item-shop.resources.get-profile']?.data?.fortniteProfile?.vbucksWallet?.balance;
+      if (typeof b === 'number') tlog({ ui: `V-Bucks balance: ${b}` });
       return typeof b === 'number' ? b : null;
     } catch {
       return null;
@@ -251,33 +362,57 @@
     await Promise.all(runners);
   }
 
+  async function backoff(attempt, retryAfter) {
+    const s = Number(retryAfter);
+    const ms = Number.isFinite(s) && s > 0 ? Math.min(s, 120) * 1000 : 5000 * attempt * attempt;
+    pushLog(`Epic is slow/throttling, waiting ${Math.round(ms / 1000)} s...`, 'warn');
+    await sleep(ms);
+  }
+
   async function claimOffer(offer, csrf, dryRun) {
     if (dryRun) {
       return { result: 'claimed', why: 'dry-run' };
     }
-    try {
-      const r = await nativeFetch('/item-shop/purchase.data', {
-        method: 'POST',
-        credentials: 'include',
-        body: new URLSearchParams({
-          csrfToken: csrf,
-          offerId: offer.offerId,
-          expectedTotalPrice: '0'
-        })
-      });
-      const parsed = decodeTS(await r.text());
-      const resData = parsed?.['routes/item-shop.purchase']?.data || parsed?.data || parsed;
-      if (resData?.success) {
-        return { result: 'claimed' };
+    for (let attempt = 1; attempt <= MAX_TRIES; attempt++) {
+      if (state.stopped) return { result: 'failed', why: 'stopped' };
+      let r;
+      try {
+        r = await tfetch('/item-shop/purchase.data', {
+          method: 'POST',
+          credentials: 'include',
+          body: new URLSearchParams({
+            csrfToken: csrf.value,
+            offerId: offer.offerId,
+            expectedTotalPrice: '0'
+          })
+        }, CLAIM_TIMEOUT_MS, { offerId: offer.offerId, title: offer.title, attempt });
+      } catch (err) {
+        if (state.stopped) return { result: 'failed', why: 'stopped' };
+        // Dropped request. Epic may still have granted it; a retry is
+        // harmless (it comes back as "already owned").
+        await sleep(DROP_RETRY_MS);
+        continue;
       }
-      const errMsg = resData?.error || resData?.message || `HTTP ${r.status}`;
-      if (/owned|already/i.test(String(errMsg))) {
-        return { result: 'owned' };
+      let resData = null;
+      try {
+        const parsed = decodeTS(r.body);
+        resData = parsed?.['routes/item-shop.purchase']?.data || parsed?.data || parsed;
+      } catch { /* non-JSON body, e.g. Cloudflare page */ }
+      if (resData?.success) return { result: 'claimed' };
+      const rawErr = resData?.error ?? resData?.message ?? `HTTP ${r.status}`;
+      const errMsg = typeof rawErr === 'string' ? rawErr : JSON.stringify(rawErr);
+      if (/owned|already/i.test(errMsg)) return { result: 'owned' };
+      if (/csrf/i.test(errMsg) && attempt === 1) {
+        try { csrf.value = await getCsrf(); } catch { /* retry anyway */ }
+        continue;
       }
-      return { result: 'failed', why: String(errMsg) };
-    } catch (err) {
-      return { result: 'failed', why: err.message };
+      if (r.status === 429 || r.status >= 500 || /throttl|too many|rate limit|temporar/i.test(errMsg)) {
+        await backoff(attempt, r.retryAfter);
+        continue;
+      }
+      return { result: 'failed', why: errMsg.slice(0, 140) };
     }
+    return { result: 'failed', why: `no answer after ${MAX_TRIES} tries` };
   }
 
   async function refreshShopSummary() {
@@ -305,10 +440,13 @@
       typeof dryRunOverride === 'boolean'
         ? dryRunOverride
         : root.dataset.ptDryRun !== '0';
-    const concurrency = Math.min(5, Math.max(1, Number(root.dataset.ptConcurrency) || 3));
+    const concurrency = Math.min(5, Math.max(1, Number(root.dataset.ptConcurrency) || 1));
 
     state.running = true;
     state.stopped = false;
+    stopCtl = new AbortController();
+    droppedThisRun = 0;
+    tlog({ ui: `RUN START dryRun=${dryRun} concurrency=${concurrency} skipExpand=${skipExpand()}` });
     state.claimed = 0;
     state.viaBundle = 0;
     state.skipped = 0;
@@ -336,7 +474,7 @@
         return;
       }
 
-      const csrf = dryRun ? 'dry-run' : await getCsrf();
+      const csrf = { value: dryRun ? 'dry-run' : await getCsrf() };
       const bundles = targets
         .filter(isBundle)
         .sort((a, b) => (b.pricing?.basePrice || 0) - (a.pricing?.basePrice || 0));
@@ -346,6 +484,7 @@
         if (state.stopped) return;
         const title = offer.title || offer.offerId;
         const res = await claimOffer(offer, csrf, dryRun);
+        if (!dryRun) await sleep(PACE_MS);
         if (res.result === 'claimed') {
           state.claimed++;
           if (!dryRun) recordClaimedOffer(offer, false);
@@ -406,6 +545,7 @@
       state.statusText = err.message;
       pushLog(err.message, 'err');
     } finally {
+      tlog({ ui: `RUN END claimed=${state.claimed} viaBundle=${state.viaBundle} skipped=${state.skipped} dropped=${droppedThisRun}` });
       state.running = false;
       syncDataset();
       renderHud();
@@ -426,13 +566,16 @@
       <div class="pt-nb-actions">
         <button type="button" class="pt-nb-btn pt-nb-btn--lime" id="pt-nb-go">Claim</button>
         <button type="button" class="pt-nb-btn pt-nb-btn--pink" id="pt-nb-stop" hidden>Stop</button>
+        <button type="button" class="pt-nb-btn" id="pt-nb-log" title="Download debug log">Export log</button>
       </div>
     `;
     document.body.appendChild(hud);
 
     document.getElementById('pt-nb-go').addEventListener('click', () => startClaim());
+    document.getElementById('pt-nb-log').addEventListener('click', () => window.ptExportLog());
     document.getElementById('pt-nb-stop').addEventListener('click', () => {
       state.stopped = true;
+      abortInFlight();
       state.statusText = 'Stopping...';
       syncDataset();
       renderHud();
@@ -501,6 +644,7 @@
   document.addEventListener('pt:claim', (ev) => startClaim(ev?.detail?.dryRun));
   document.addEventListener('pt:stop', () => {
     state.stopped = true;
+    abortInFlight();
     state.statusText = 'Stopped by user.';
     syncDataset();
     renderHud();
