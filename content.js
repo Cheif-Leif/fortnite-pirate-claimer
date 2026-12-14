@@ -14,12 +14,13 @@
   // in localStorage. No cookies, CSRF tokens or response bodies are recorded.
   const LOG_KEY = 'ptDebugLog';
   const LOG_MAX = 3000;
-  const PACE_MS = 800; // pause between real claims
-  // Epic answers in <2 s or not at all, so don't wait long for a dropped request.
-  const READ_TIMEOUT_MS = 8000;
-  const CLAIM_TIMEOUT_MS = 8000;
+  const PACE_MS = 250; // short pause between real claims (spacing doesn't change Epic's drop rate)
+  // Epic answers in under ~2.5 s or not at all (measured over hundreds of
+  // requests), so give up on a request quickly and send it again.
+  const READ_TIMEOUT_MS = 5000; // shop/jam-track pages are up to ~800 KB
+  const CLAIM_TIMEOUT_MS = 4000;
   const MAX_TRIES = 5;
-  const DROP_RETRY_MS = 1500;
+  const DROP_RETRY_MS = 500;
   let droppedThisRun = 0;
   let trace = [];
   try { trace = JSON.parse(localStorage.getItem(LOG_KEY) || '[]'); } catch { trace = []; }
@@ -61,7 +62,7 @@
   window.ptExportLog = () => {
     const payload = {
       exportedAt: new Date().toISOString(),
-      version: '2.4.0',
+      version: '2.4.1',
       page: location.pathname,
       concurrency: root.dataset.ptConcurrency,
       dryRun: root.dataset.ptDryRun,
@@ -431,6 +432,9 @@
       if (resData?.success) return { result: 'claimed' };
       const rawErr = resData?.error ?? resData?.message ?? `HTTP ${r.status}`;
       const errMsg = typeof rawErr === 'string' ? rawErr : JSON.stringify(rawErr);
+      // "Already owned" after a dropped attempt is NOT treated as claimed: in real runs
+      // dropped requests never reached Epic (every retry after a drop came back
+      // "Claimed"), and the owned-after-drop cases were items a bundle had just granted.
       if (/owned|already/i.test(errMsg)) return { result: 'owned' };
       if (/csrf/i.test(errMsg) && attempt === 1) {
         try { csrf.value = await getCsrf(); } catch { /* retry anyway */ }
@@ -477,6 +481,7 @@
     stopCtl = new AbortController();
     droppedThisRun = 0;
     tlog({ ui: `RUN START dryRun=${dryRun} concurrency=${concurrency} skipExpand=${skipExpand()}` });
+    if (document.hidden) pushLog(BG_WARNING, 'warn');
     state.claimed = 0;
     state.viaBundle = 0;
     state.skipped = 0;
@@ -510,11 +515,12 @@
         .sort((a, b) => (b.pricing?.basePrice || 0) - (a.pricing?.basePrice || 0));
       let singles = targets.filter((o) => !isBundle(o));
 
-      const processOne = async (offer) => {
+      const retryLater = []; // items Epic never answered; tried once more at the end
+      const processOne = async (offer, finalPass = false) => {
         if (state.stopped) return;
         const title = offer.title || offer.offerId;
         const res = await claimOffer(offer, csrf, dryRun);
-        if (!dryRun) await sleep(PACE_MS);
+        if (!dryRun && PACE_MS) await sleep(PACE_MS);
         if (res.result === 'claimed') {
           state.claimed++;
           if (!dryRun) recordClaimedOffer(offer, false);
@@ -522,6 +528,9 @@
         } else if (res.result === 'owned') {
           state.viaBundle++;
           pushLog(`Already owned: ${title}`, 'info');
+        } else if (!finalPass && /^no answer/.test(res.why || '')) {
+          retryLater.push(offer);
+          pushLog(`No answer from Epic for ${title}, will retry at the end`, 'warn');
         } else {
           state.skipped++;
           pushLog(`Skipped (${res.why}): ${title}`, 'warn');
@@ -561,6 +570,26 @@
         pushLog(state.statusText);
         await runPool(singles, concurrency, processOne);
       }
+
+      if (!state.stopped && retryLater.length > 0) {
+        const again = retryLater.splice(0);
+        state.statusText = `Retrying ${again.length} item(s) Epic didn't answer...`;
+        pushLog(state.statusText);
+        await sleep(5000);
+        try {
+          csrf.value = await getCsrf();
+        } catch {
+          // keep the current token
+        }
+        const untried = new Set(again); // anything not reached (e.g. Stop) counts as skipped
+        await runPool(again, concurrency, async (o) => {
+          if (state.stopped) return;
+          untried.delete(o);
+          await processOne(o, true);
+        });
+        state.skipped += untried.size;
+      }
+      state.skipped += retryLater.length; // stopped before the retry pass could run
 
       const endBal = await getBalance();
       if (startBal != null && endBal != null && endBal < startBal) {
@@ -670,6 +699,13 @@
     syncDataset();
     renderHud();
   }
+
+  // Browsers slow timers in background tabs (down to once a minute), which
+  // turns 4 s timeouts into 30-60 s stalls. Say so in the log when it happens.
+  const BG_WARNING = 'This tab is in the background, so the browser is slowing it down. Keep it visible for full speed.';
+  document.addEventListener('visibilitychange', () => {
+    if (state.running && document.hidden) pushLog(BG_WARNING, 'warn');
+  });
 
   document.addEventListener('pt:claim', (ev) => startClaim(ev?.detail?.dryRun));
   document.addEventListener('pt:stop', () => {

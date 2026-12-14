@@ -1,5 +1,26 @@
 # Changelog
 
+## v2.4.1 — Faster claiming, tuned from a full 168-item run
+
+A complete run's request log (269 requests, 23 minutes) showed where the time went:
+
+- **Waiting on dropped requests took 62% of the run** (14.3 of 23.2 minutes). Epic dropped 36% of requests and never sent a single 429.
+- **Successful requests are fast:** claims took 1.2 s on average and at most 2.4 s. Nothing answered between 2.5 s and the 8 s timeout, so the extra waiting bought nothing.
+- **Spacing doesn't help:** the drop rate was the same (35%) whether the previous request ended 0–1 s or 1–2 s earlier, so the 0.8 s pause between claims was wasted time.
+- **Dropped requests never reach Epic:** every one of the 93 retried purchases came back "Claimed", never "Already owned".
+
+### Changes
+
+- **Timeouts:** 4 s for claims and 5 s for shop reads (was 8 s for both).
+- **Retry delay after a dropped request:** 0.5 s (was 1.5 s).
+- **Pause between claims:** 0.25 s (was 0.8 s).
+- **End-of-run retry pass.** Items that get no answer after 5 tries go back in a queue. After everything else is done, the extension waits 5 s, fetches a fresh CSRF token and tries them once more. In the run above, 2 items would otherwise have been skipped.
+- **Background-tab warning.** Browsers slow down timers in hidden tabs, sometimes to once a minute. That turned two 8 s timeouts into 37 s and 46 s stalls, and the log shows the tab was in the background for about 20% of the run. The log now says when this happens.
+
+**Estimated effect:** replaying that run's exact sequence of drops and successes with the new settings gives about 11 minutes instead of 20.5, roughly 4 s per item. Concurrency 2 could halve that again, since no rate limiting has been seen. Watch the log for `429`.
+
+**Unchanged:** an "already owned" reply after a dropped attempt still counts as *owned*, not *claimed*. In real runs those were items a bundle had just granted, so counting them as claimed would double-count V-Bucks Saved.
+
 ## v2.4.0 — Vault: "Not in Vault" list, remove/undo, accurate totals
 
 ### Why
@@ -58,7 +79,7 @@ In v2.2.0 every `fetch` waits forever, so one dropped request froze the whole ru
 
 ### Fixes
 
-- **Timeouts on every request (8 s).** Normal responses take 0.4–1.6 s, so anything slower than 8 s has been dropped.
+- **Timeouts on every request (8 s).** Normal responses take 0.4–1.6 s, so anything slower than 8 s has been dropped. (Shortened to 4–5 s in v2.4.1.)
 - **Retries.** Shop, jam track, CSRF and balance reads, and purchases, are retried up to 5 times, 1.5 s apart. Retrying a purchase is safe: if Epic already granted the item, the retry comes back as "already owned".
 - **Real backoff only when Epic asks for it.** On a 429 or 5xx the extension waits for `Retry-After` (capped at 120 s), or 5 s, 20 s, 45 s if there isn't one.
 - **CSRF refresh.** If Epic rejects the CSRF token, a fresh one is fetched and the claim is retried once.

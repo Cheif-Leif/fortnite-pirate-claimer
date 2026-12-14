@@ -16,7 +16,7 @@ A **100% local** Chrome & Microsoft Edge extension (Manifest V3) with a **neo-br
   1. Only targets offers with `pricing.finalPrice === 0` and `currencyType === 'MtxCurrency'` that are not already `owned`.
   2. Hardcodes `expectedTotalPrice: '0'` on every purchase request.
   3. Checks your V-Bucks wallet balance (`/item-shop/resources/get-profile.data`) before, mid-run, and after claiming — aborts immediately if the balance ever drops.
-- **Survives dropped requests:** fortnite.com sometimes never answers a request. Every request times out after 8 s and is retried, with real backoff only when Epic sends a 429 or 5xx, so a run keeps going instead of freezing.
+- **Survives dropped requests:** fortnite.com sometimes never answers a request. Claims time out after 4 s and shop reads after 5 s (real replies come back in under about 2.5 s). Timed-out requests are retried, items that get no answer are tried once more at the end of the run, and the extension only backs off for longer when Epic sends a 429 or 5xx, so a run keeps going instead of freezing.
 - **Vault bookkeeping:** **Not in Vault** lists current shop items that aren't recorded yet, so you can add ones you claimed on another computer, with a claim date. Each card has **Remove** with Undo, entries are tagged by source (Manual, Synced), and **V-Bucks Saved** no longer double counts items that came with a bundle.
 - **Request log:** Click **Export log** on the in-page HUD (or run `ptExportLog()` in DevTools) to download a JSON log of every request, with status, timing and errors. Cookies and tokens are never recorded.
 - **Dry Run Mode:** Enabled by default so you can test shop scanning and logs without sending any real `POST` requests.
