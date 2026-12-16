@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.5.0 — Fullscreen item viewer
+
+- **Cards show the whole item.** Vault cards and the exported HTML used to crop each image to a 150 px strip, which cut off heads and feet. Images now sit in a square frame and are scaled to fit, not cropped.
+- **Fullscreen view.** Click any item in the Vault or in an exported HTML file to open it fullscreen, with its name, type, V-Bucks value and claim date. Use **← / →** (or the on-screen arrows) to browse in the order the grid shows, including your current filter and sort, and **Esc** or a click on the backdrop to close.
+- **Sharper images.** New claims and shop reads also save Epic's largest image size (`imageFull`), and the fullscreen view uses it. Existing Vault entries get theirs filled in from the latest shop read, if the item is still in the shop. Otherwise the view uses the thumbnail you already have.
+- **The exported HTML stands alone:** the viewer is built into the file itself, so it still works when opened from your Downloads folder.
+
 ## v2.4.2 — Vault prices for owned bundles
 
 **The bug:** bundles added with **Not in Vault** after you'd already claimed them by hand showed **0 V-Bucks**. Fortnite prices a *dynamic* bundle by the items you don't own yet. Once you own it, the shop reports `basePrice: 0`, and that's the value the Vault copied.

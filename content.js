@@ -62,7 +62,7 @@
   window.ptExportLog = () => {
     const payload = {
       exportedAt: new Date().toISOString(),
-      version: '2.4.2',
+      version: '2.5.0',
       page: location.pathname,
       concurrency: root.dataset.ptConcurrency,
       dryRun: root.dataset.ptDryRun,
@@ -372,7 +372,8 @@
           basePrice: listPrice(o),
           finalPrice: Number(o.pricing?.finalPrice) || 0,
           owned: isOwned(o),
-          image: getThumb(o)
+          image: getThumb(o),
+          imageFull: getFull(o)
         }));
       document.dispatchEvent(
         new CustomEvent('pt:snapshot', { detail: JSON.stringify({ at: new Date().toISOString(), offers: list }) })
@@ -408,6 +409,12 @@
     if (typeof im === 'string') return im;
     return im?.sm || im?.md || im?.xs || '';
   };
+  // Largest available image, for the Vault's fullscreen view
+  const getFull = (o) => {
+    const im = Array.isArray(o.image) ? o.image[0] : o.image;
+    if (typeof im === 'string') return im;
+    return im?.xl || im?.lg || im?.md || im?.sm || '';
+  };
 
   // source: 'claimed' (this tool claimed it) or 'sync' (Sync Owned)
   function recordClaimedOffer(offer, viaBundle = false, source = 'claimed') {
@@ -421,6 +428,7 @@
           viaBundle,
           basePrice: listPrice(offer),
           image: getThumb(offer),
+          imageFull: getFull(offer),
           claimedAt: new Date().toISOString(),
           source
         }

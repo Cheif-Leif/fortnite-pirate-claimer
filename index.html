@@ -121,6 +121,21 @@
     </section>
   </div>
 
+  <!-- Fullscreen item viewer -->
+  <div id="viewer" class="viewer" hidden role="dialog" aria-modal="true" aria-label="Item viewer">
+    <button type="button" class="viewer__nav viewer__nav--prev" id="viewerPrev" aria-label="Previous item">&larr;</button>
+    <figure class="viewer__figure">
+      <img id="viewerImg" class="viewer__img" alt="" />
+      <figcaption class="viewer__caption">
+        <h2 id="viewerTitle" class="viewer__title"></h2>
+        <div id="viewerMeta" class="viewer__meta"></div>
+        <div id="viewerCount" class="viewer__count"></div>
+      </figcaption>
+    </figure>
+    <button type="button" class="viewer__nav viewer__nav--next" id="viewerNext" aria-label="Next item">&rarr;</button>
+    <button type="button" class="btn btn--mini btn--pink viewer__close" id="viewerClose">Close (Esc)</button>
+  </div>
+
   <div id="snackbar" class="snackbar" hidden>
     <span id="snackbarText"></span>
     <button type="button" class="btn btn--mini" id="undoBtn">Undo</button>

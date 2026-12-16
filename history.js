@@ -195,6 +195,9 @@ function renderGrid() {
     `;
     card.querySelector('.item-card__remove').addEventListener('click', () => removeItems([it.offerId]));
     card.querySelector('.price-edit')?.addEventListener('click', () => editPrice(it));
+    const mediaEl = card.querySelector('.item-card__media');
+    mediaEl.title = 'Click to view fullscreen';
+    mediaEl.addEventListener('click', () => openViewer(it.offerId));
     frag.appendChild(card);
   }
 
@@ -213,19 +216,28 @@ function downloadFile(filename, content, mimeType) {
 
 function buildStandaloneHtml(items) {
   const totalSaved = items.reduce((acc, it) => acc + savedValue(it), 0);
+  const data = items.map((it) => ({
+    title: it.title,
+    img: it.imageFull || it.image || '',
+    type: it.isBundle ? 'Bundle' : prettyType(it.type),
+    saved: it.viaBundle ? 'Included in a bundle' : `Saved ${savedValue(it).toLocaleString('en-US')} V-Bucks`,
+    date: formatDate(it.claimedAt)
+  }));
   const cardsHtml = items
     .map(
-      (it) => `
-      <article class="card">
-        ${it.image ? `<img src="${esc(it.image)}" alt="${esc(it.title)}" />` : ''}
+      (it, i) => `
+      <article class="card" data-i="${i}" tabindex="0">
+        <div class="media">${it.image ? `<img src="${esc(it.image)}" alt="${esc(it.title)}" loading="lazy" />` : ''}</div>
         <div class="body">
           <h3>${esc(it.title)}</h3>
-          <p class="meta">${esc(prettyType(it.type))} &bull; ${it.viaBundle ? 'Included in a bundle' : `Saved ${savedValue(it)} V-Bucks`}</p>
-          <p class="date">${esc(formatDate(it.claimedAt))}</p>
+          <p class="meta">${esc(data[i].type)} &bull; ${esc(data[i].saved)}</p>
+          <p class="date">${esc(data[i].date)}</p>
         </div>
       </article>`
     )
     .join('\n');
+  // JSON inside <script>: escape "<" so a title can never close the tag
+  const json = JSON.stringify(data).replace(/</g, '\\u003c');
 
   return `<!doctype html>
 <html lang="en">
@@ -237,12 +249,26 @@ function buildStandaloneHtml(items) {
     body{margin:0;padding:24px;background:#0d1426;color:#f4f7ff;font-family:system-ui,-apple-system,sans-serif}
     header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;padding-bottom:16px;border-bottom:2px solid #00d4ff;margin-bottom:20px}
     .pill{background:#ffe100;color:#0b1224;border:2px solid #03060d;padding:6px 12px;font-weight:700;box-shadow:3px 3px 0 #03060d}
+    .hint{margin:0 0 16px;color:#8ea4d2;font-size:13px}
     .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}
-    .card{background:#16213e;border:2px solid #f4f7ff;border-radius:4px;box-shadow:4px 4px 0 #03060d;overflow:hidden}
-    .card img{width:100%;height:150px;object-fit:cover;border-bottom:2px solid #f4f7ff;display:block}
+    .card{background:#16213e;border:2px solid #f4f7ff;border-radius:4px;box-shadow:4px 4px 0 #03060d;overflow:hidden;cursor:zoom-in}
+    .card:focus-visible{outline:3px solid #00d4ff}
+    .media{aspect-ratio:1/1;background:#0b1224;border-bottom:2px solid #f4f7ff;display:flex;align-items:center;justify-content:center}
+    .media img{width:100%;height:100%;object-fit:contain;display:block}
     .body{padding:12px}
     h3{margin:0 0 6px;font-size:15px}
     .meta,.date{margin:0;font-size:12px;color:#8ea4d2}
+    #viewer{position:fixed;inset:0;z-index:10;background:rgba(3,6,13,.94);display:none;align-items:center;justify-content:center;padding:24px 72px}
+    #viewer.open{display:flex}
+    #viewer figure{margin:0;display:flex;flex-direction:column;align-items:center;gap:14px;max-width:100%;max-height:100%}
+    #viewer img{max-width:min(92vw,1100px);max-height:calc(100vh - 170px);object-fit:contain}
+    #viewer figcaption{text-align:center}
+    #viewer h2{margin:0 0 6px;font-size:22px}
+    #viewer p{margin:2px 0;color:#8ea4d2;font-size:14px}
+    .nav,.close{position:fixed;background:#16213e;color:#f4f7ff;border:2px solid #f4f7ff;font:700 22px system-ui;cursor:pointer;box-shadow:3px 3px 0 #03060d}
+    .nav{top:50%;transform:translateY(-50%);width:48px;height:64px}
+    .prev{left:12px}.next{right:12px}
+    .close{top:12px;right:12px;font-size:14px;padding:8px 12px;background:#ff3b6b}
   </style>
 </head>
 <body>
@@ -250,7 +276,44 @@ function buildStandaloneHtml(items) {
     <h1>PIRATE VAULT ARCHIVE</h1>
     <span class="pill">${items.length} ITEMS &bull; ${totalSaved.toLocaleString('en-US')} V-BUCKS SAVED</span>
   </header>
+  <p class="hint">Click an item to view it fullscreen. Use ← → to browse and Esc to close.</p>
   <main class="grid">${cardsHtml}</main>
+  <div id="viewer" role="dialog" aria-modal="true">
+    <button class="nav prev" aria-label="Previous">&larr;</button>
+    <figure><img alt="" /><figcaption><h2></h2><p class="m"></p><p class="d"></p><p class="c"></p></figcaption></figure>
+    <button class="nav next" aria-label="Next">&rarr;</button>
+    <button class="close">Close (Esc)</button>
+  </div>
+  <script>
+    const items = ${json};
+    const v = document.getElementById('viewer');
+    const img = v.querySelector('img');
+    let i = 0;
+    function show() {
+      const it = items[i];
+      img.style.display = it.img ? '' : 'none';
+      img.src = it.img; img.alt = it.title;
+      v.querySelector('h2').textContent = it.title;
+      v.querySelector('.m').textContent = it.type + ' • ' + it.saved;
+      v.querySelector('.d').textContent = it.date;
+      v.querySelector('.c').textContent = (i + 1) + ' / ' + items.length;
+    }
+    function open(n) { i = n; show(); v.classList.add('open'); document.body.style.overflow = 'hidden'; }
+    function close() { v.classList.remove('open'); img.src = ''; document.body.style.overflow = ''; }
+    function step(d) { i = (i + d + items.length) % items.length; show(); }
+    document.querySelectorAll('.card').forEach((c) => {
+      c.addEventListener('click', () => open(Number(c.dataset.i)));
+      c.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(Number(c.dataset.i)); });
+    });
+    v.querySelector('.prev').addEventListener('click', (e) => { e.stopPropagation(); step(-1); });
+    v.querySelector('.next').addEventListener('click', (e) => { e.stopPropagation(); step(1); });
+    v.querySelector('.close').addEventListener('click', close);
+    v.addEventListener('click', (e) => { if (e.target === v) close(); });
+    document.addEventListener('keydown', (e) => {
+      if (!v.classList.contains('open')) return;
+      if (e.key === 'Escape') close(); else if (e.key === 'ArrowLeft') step(-1); else if (e.key === 'ArrowRight') step(1);
+    });
+  </script>
 </body>
 </html>`;
 }
@@ -269,6 +332,64 @@ async function loadHistory() {
   renderGrid();
   repairFromShop();
 }
+
+// ===== Fullscreen viewer =====
+const viewer = $('viewer');
+const viewerImg = $('viewerImg');
+const viewerTitle = $('viewerTitle');
+const viewerMeta = $('viewerMeta');
+const viewerCount = $('viewerCount');
+let viewerList = [];
+let viewerIndex = 0;
+
+function showViewerItem() {
+  const it = viewerList[viewerIndex];
+  if (!it) return closeViewer();
+  const src = it.imageFull || it.image;
+  viewerImg.hidden = !src;
+  viewerImg.src = src || '';
+  viewerImg.alt = it.title;
+  viewerTitle.textContent = it.title;
+  const saved = it.viaBundle ? 'Included in a bundle' : it.basePrice > 0 ? `Saved ${vb(it.basePrice)}` : 'Price unknown';
+  viewerMeta.innerHTML = `
+    <span class="tag ${it.isBundle ? 'tag--sky' : ''}">${it.isBundle ? 'Bundle' : esc(prettyType(it.type))}</span>
+    <span class="tag tag--lime">${esc(saved)}</span>
+    <span class="viewer__date">Claimed ${esc(formatDate(it.claimedAt))}</span>`;
+  viewerCount.textContent = `${viewerIndex + 1} / ${viewerList.length}  ·  ← → to browse, Esc to close`;
+}
+
+function openViewer(offerId) {
+  viewerList = getFilteredItems(); // browse in the order the grid shows
+  viewerIndex = Math.max(0, viewerList.findIndex((it) => it.offerId === offerId));
+  viewer.hidden = false;
+  document.body.style.overflow = 'hidden';
+  showViewerItem();
+}
+
+function closeViewer() {
+  viewer.hidden = true;
+  viewerImg.src = '';
+  document.body.style.overflow = '';
+}
+
+function stepViewer(delta) {
+  if (!viewerList.length) return;
+  viewerIndex = (viewerIndex + delta + viewerList.length) % viewerList.length;
+  showViewerItem();
+}
+
+$('viewerPrev').addEventListener('click', (ev) => { ev.stopPropagation(); stepViewer(-1); });
+$('viewerNext').addEventListener('click', (ev) => { ev.stopPropagation(); stepViewer(1); });
+$('viewerClose').addEventListener('click', closeViewer);
+viewer.addEventListener('click', (ev) => {
+  if (ev.target === viewer) closeViewer();
+});
+document.addEventListener('keydown', (ev) => {
+  if (viewer.hidden) return;
+  if (ev.key === 'Escape') closeViewer();
+  else if (ev.key === 'ArrowLeft') stepViewer(-1);
+  else if (ev.key === 'ArrowRight') stepViewer(1);
+});
 
 // ===== Price editing =====
 async function editPrice(it) {
@@ -307,6 +428,10 @@ async function repairFromShop() {
         }
         if (!it.image && o.image) {
           it.image = o.image;
+          touched = true;
+        }
+        if (!it.imageFull && o.imageFull && o.imageFull !== it.image) {
+          it.imageFull = o.imageFull;
           touched = true;
         }
         if ((!it.type || it.type === 'Cosmetic') && o.type && o.type !== 'Cosmetic') {
@@ -512,6 +637,7 @@ addSelectedBtn.addEventListener('click', async () => {
       viaBundle: false,
       basePrice: knownPrice(o),
       image: o.image || '',
+      imageFull: o.imageFull || '',
       claimedAt,
       source: 'manual'
     });
@@ -614,6 +740,7 @@ importFileInput.addEventListener('change', async (ev) => {
         viaBundle: Boolean(item.viaBundle),
         basePrice: Number(item.basePrice) || 0,
         image: typeof item.image === 'string' ? item.image : '',
+        imageFull: typeof item.imageFull === 'string' ? item.imageFull : '',
         claimedAt: item.claimedAt || new Date().toISOString(),
         source: ['claimed', 'manual', 'sync'].includes(item.source) ? item.source : 'claimed',
         ...(item.priceEdited ? { priceEdited: true } : {})

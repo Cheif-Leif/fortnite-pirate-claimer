@@ -40,6 +40,7 @@
         viaBundle: Boolean(item.viaBundle),
         basePrice: Number(item.basePrice) || 0,
         image: item.image || '',
+        imageFull: item.imageFull || '',
         claimedAt: item.claimedAt || new Date().toISOString(),
         source: item.source || 'claimed'
       });
